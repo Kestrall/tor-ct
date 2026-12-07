@@ -1,0 +1,33 @@
+#!/bin/sh
+# CT WireGuard : fait sortir (ou non) le trafic Internet des clients WireGuard par le CT Tor (@TOR_IP@).
+# Le trafic vers le LAN reste direct (suppress_prefixlength 0 = table main sauf route par défaut).
+# Le DNS des clients part aussi vers Tor (DNSPort 5353) au lieu de Pi-hole : pas de fuite de noms de domaine.
+# Règles 97/98 : passent avant une éventuelle autre passerelle VPN en 99/100.
+# Si le CT Tor est coupé alors que c'est "on", les clients WG perdent Internet : coupe-circuit voulu.
+GW=@TOR_IP@ NET=@WG_NET@ T=201 S=/etc/tor-route.state
+[ "$1" = ssh ] && set -- $SSH_ORIGINAL_COMMAND   # appel par clé SSH restreinte depuis le CT Tor
+case "$1" in
+  on|off) echo "$1" > $S; "$0" apply ;;
+  apply)  while ip rule del prio 97 2>/dev/null; do :; done
+          while ip rule del prio 98 2>/dev/null; do :; done
+          ip route flush table $T 2>/dev/null
+          nft delete table ip torroute 2>/dev/null
+          if [ "$(cat $S 2>/dev/null)" = on ]; then
+            nft -f - <<NFT
+table ip torroute {
+  chain pre {
+    type nat hook prerouting priority dstnat - 10; policy accept;
+    iifname "@WG_IF@" udp dport 53 dnat to $GW:5353
+    iifname "@WG_IF@" tcp dport 53 dnat to $GW:5353
+  }
+}
+NFT
+            ip route add default via $GW dev eth0 table $T
+            ip rule add from $NET lookup main suppress_prefixlength 0 prio 97
+            ip rule add from $NET lookup $T prio 98
+            # connexions déjà ouvertes en direct : à couper pour qu'elles repartent par Tor
+            conntrack -D -s $NET >/dev/null 2>&1 || true
+          fi ;;
+  status) cat $S 2>/dev/null || echo off ;;
+  *)      echo "usage : tor-route on|off|apply|status" >&2; exit 2 ;;
+esac

@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tor</title>
+<style>
+:root{
+  --bg:#07090f; --card:rgba(255,255,255,.045); --line:rgba(255,255,255,.08); --txt:#e8ecf4; --mut:#8a93a6;
+  --acc:#9b59d0; --acc2:#22d3ee; --ok:#34d399; --warn:#fbbf24; --ko:#f87171; --r:18px;
+}
+*{box-sizing:border-box}
+body{margin:0;font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--txt);
+  background:radial-gradient(1200px 600px at 10% -10%,rgba(124,92,255,.25),transparent 60%),
+             radial-gradient(900px 500px at 110% 10%,rgba(34,211,238,.15),transparent 60%),var(--bg);
+  min-height:100vh}
+.wrap{max-width:1180px;margin:0 auto;padding:28px 20px 60px}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:22px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:12px;font-weight:700;font-size:20px;letter-spacing:-.02em}
+.logo{width:38px;height:38px;border-radius:12px;display:grid;place-items:center;
+  background:linear-gradient(135deg,var(--acc),var(--acc2));box-shadow:0 8px 30px rgba(124,92,255,.45)}
+.brand small{display:block;font-weight:500;font-size:12px;color:var(--mut)}
+.pill{display:inline-flex;align-items:center;gap:8px;padding:7px 13px;border-radius:999px;background:var(--card);
+  border:1px solid var(--line);font-size:13px;color:var(--mut)}
+.pill b{color:var(--txt);font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(12,1fr);gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:20px;
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
+.card h2{margin:0 0 14px;font-size:13px;font-weight:600;color:var(--mut);text-transform:uppercase;letter-spacing:.08em;
+  display:flex;justify-content:space-between;align-items:center;gap:8px}
+.span12{grid-column:span 12}.span8{grid-column:span 8}.span7{grid-column:span 7}.span6{grid-column:span 6}
+.span5{grid-column:span 5}.span4{grid-column:span 4}.span3{grid-column:span 3}
+@media(max-width:900px){.span8,.span7,.span6,.span5,.span4{grid-column:span 12}.span3{grid-column:span 6}}
+
+/* héro */
+.hero{display:flex;gap:28px;align-items:center;flex-wrap:wrap}
+.orb{position:relative;width:150px;height:150px;flex:none;display:grid;place-items:center}
+.orb .ring{position:absolute;inset:0;border-radius:50%;border:2px solid var(--c,var(--mut));opacity:.9}
+.orb .ring.p{animation:pulse 2.4s ease-out infinite}.orb .ring.p2{animation-delay:1.2s}
+.orb .core{width:112px;height:112px;border-radius:50%;display:grid;place-items:center;font-size:54px;
+  background:radial-gradient(circle at 30% 30%,rgba(255,255,255,.12),rgba(255,255,255,.02));
+  border:1px solid var(--line);box-shadow:0 0 60px -10px var(--c,transparent)}
+.orb.connecting .ring{border-style:dashed;animation:spin 3s linear infinite}
+@keyframes pulse{0%{transform:scale(.8);opacity:.9}100%{transform:scale(1.25);opacity:0}}
+@keyframes spin{to{transform:rotate(360deg)}}
+.hero-info{flex:1;min-width:240px}
+.state{font-size:13px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--c)}
+.server{font-size:34px;font-weight:750;letter-spacing:-.03em;margin:4px 0 6px}
+.where{color:var(--mut);font-size:15px}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.chip{font-size:12.5px;padding:6px 11px;border-radius:999px;background:rgba(255,255,255,.06);border:1px solid var(--line);color:var(--mut)}
+.chip b{color:var(--txt);font-weight:600;font-variant-numeric:tabular-nums}
+.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
+button{font:inherit;font-size:14px;font-weight:600;border:0;border-radius:12px;padding:11px 16px;cursor:pointer;color:#fff;
+  background:linear-gradient(135deg,var(--acc),#5b8cff);box-shadow:0 6px 20px -6px rgba(124,92,255,.7);transition:.15s}
+button:hover{transform:translateY(-1px);filter:brightness(1.1)} button:disabled{opacity:.5;cursor:wait;transform:none}
+button.ghost{background:rgba(255,255,255,.06);box-shadow:none;border:1px solid var(--line);color:var(--txt)}
+button.danger{background:rgba(248,113,113,.12);box-shadow:none;border:1px solid rgba(248,113,113,.35);color:#fecaca}
+button.sm{padding:7px 11px;font-size:12.5px;border-radius:9px}
+.alert{margin-top:14px;padding:11px 14px;border-radius:12px;font-size:14px;background:rgba(248,113,113,.1);
+  border:1px solid rgba(248,113,113,.35);color:#fecaca}
+
+/* métriques */
+.metric .v{font-size:32px;font-weight:750;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.metric .v small{font-size:14px;color:var(--mut);font-weight:600;margin-left:3px}
+.metric .s{color:var(--mut);font-size:13px;margin-top:4px}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--c,var(--mut));margin-right:6px}
+canvas{width:100%;height:150px;display:block}
+.legend{display:flex;gap:14px;font-size:12px;color:var(--mut);font-weight:500;text-transform:none;letter-spacing:0}
+.legend i{display:inline-block;width:10px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle}
+
+/* serveurs */
+input{font:inherit;font-size:14px;color:var(--txt);background:rgba(0,0,0,.3);border:1px solid var(--line);border-radius:11px;padding:10px 12px;outline:none}
+input:focus{border-color:var(--acc)}
+.search{width:100%;margin-bottom:14px}
+.servers{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:8px;max-height:340px;overflow:auto;padding-right:4px}
+.srv{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;background:rgba(255,255,255,.035);
+  border:1px solid transparent;cursor:pointer;transition:.12s;font-size:14px}
+.srv:hover{background:rgba(255,255,255,.08)} .srv .f{font-size:22px} .srv small{display:block;color:var(--mut);font-size:11.5px}
+.srv.sel{border-color:var(--acc);background:rgba(124,92,255,.14)}
+.srv.cur .f{filter:drop-shadow(0 0 8px var(--ok))}
+.srv.rand{grid-column:1/-1;background:linear-gradient(135deg,rgba(124,92,255,.18),rgba(34,211,238,.1))}
+
+/* interrupteurs */
+.row{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:12px 0;border-top:1px solid var(--line)}
+.row:first-of-type{border-top:0;padding-top:0}
+.row p{margin:3px 0 0;color:var(--mut);font-size:13px}
+.sw{position:relative;width:50px;height:28px;flex:none}
+.sw input{opacity:0;width:0;height:0}
+.sw span{position:absolute;inset:0;border-radius:999px;background:rgba(255,255,255,.12);transition:.2s;cursor:pointer}
+.sw span:before{content:"";position:absolute;left:3px;top:3px;width:22px;height:22px;border-radius:50%;background:#fff;transition:.2s}
+.sw input:checked+span{background:linear-gradient(135deg,var(--acc),var(--acc2))}
+.sw input:checked+span:before{transform:translateX(22px)}
+.th{display:flex;gap:10px;margin-top:10px}.th label{flex:1;font-size:12px;color:var(--mut)}.th input{width:100%;margin-top:5px}
+
+/* comptes, journal */
+.acc{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line);font-size:14px}
+.acc:first-child{border-top:0}.acc .n{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.badge{font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;background:rgba(52,211,153,.15);color:var(--ok)}
+.add{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}.add input{flex:1;min-width:140px}
+.log{max-height:240px;overflow:auto;font-size:13px}
+.log div{display:flex;gap:10px;padding:7px 0;border-top:1px solid var(--line)}.log div:first-child{border-top:0}
+.log time{color:var(--mut);font-variant-numeric:tabular-nums;flex:none}
+.empty{color:var(--mut);font-size:13px}
+.stgrid{display:grid;grid-template-columns:1fr 2fr;gap:22px;margin-top:6px}@media(max-width:900px){.stgrid{grid-template-columns:1fr}}
+h3{font-size:13px;color:var(--mut);font-weight:600;margin:0 0 10px}
+.verdict{display:flex;height:34px;border-radius:10px;overflow:hidden;margin:4px 0 8px;font-size:12.5px;font-weight:600}
+.verdict div{display:grid;place-items:center;min-width:0;white-space:nowrap;overflow:hidden}
+.vtxt{color:var(--mut);font-size:13.5px;margin-bottom:16px;line-height:1.5}
+.blocks .b{display:grid;grid-template-columns:120px 1fr 70px;align-items:center;gap:10px;font-size:13px;margin:8px 0}
+.blocks .bar{height:10px;border-radius:6px;background:rgba(255,255,255,.06);overflow:hidden}.blocks .bar i{display:block;height:100%;border-radius:6px;background:linear-gradient(90deg,var(--acc),var(--acc2))}
+.tbl{max-height:360px;overflow:auto}table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;color:var(--mut);font-weight:600;font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;padding:6px 8px;position:sticky;top:0;background:#10131c}
+td{padding:7px 8px;border-top:1px solid var(--line);font-variant-numeric:tabular-nums;white-space:nowrap}
+.note{display:inline-flex;align-items:center;gap:8px}.note i{display:inline-block;height:6px;border-radius:4px;width:60px;background:rgba(255,255,255,.08);overflow:hidden}.note i b{display:block;height:100%}
+.seg{display:flex;gap:4px;margin-top:12px;padding:4px;border-radius:12px;background:rgba(0,0,0,.3);border:1px solid var(--line)}
+.seg button{flex:1;background:none;box-shadow:none;color:var(--mut);font-size:12.5px;padding:8px 6px;border-radius:9px}
+.seg button.on{background:linear-gradient(135deg,var(--acc),#5b8cff);color:#fff}
+.kshelp{color:var(--mut);font-size:12.5px;line-height:1.45;margin:8px 0 0}
+.gwbar{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 14px}.gwbar input{flex:1;min-width:200px}
+.gwgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(235px,1fr));gap:8px}
+.gwi{display:flex;gap:10px;align-items:center;padding:9px 11px;border-radius:12px;background:rgba(255,255,255,.035);border:1px solid transparent;cursor:pointer;font-size:13.5px}
+.gwi:hover{background:rgba(255,255,255,.07)}.gwi.on{border-color:rgba(124,92,255,.6);background:rgba(124,92,255,.12)}
+.gwi.lock{opacity:.45;cursor:not-allowed}.gwi input{accent-color:#7c5cff;width:17px;height:17px;flex:none}
+.gwi div{min-width:0}.gwi b{display:block;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gwi small{display:block;color:var(--mut);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gwi .ok{color:var(--ok)}.gwi .wn{color:var(--warn)}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(30px);opacity:0;transition:.25s;
+  background:#161a26;border:1px solid var(--line);padding:12px 18px;border-radius:12px;font-size:14px;z-index:9;
+  box-shadow:0 20px 50px rgba(0,0,0,.5);max-width:90vw}
+.toast.on{opacity:1;transform:translateX(-50%)} .toast.err{border-color:rgba(248,113,113,.5)}
+.spin{display:inline-block;width:12px;height:12px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .8s linear infinite;vertical-align:-1px}
+.hops{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.hop{flex:1;min-width:140px;padding:12px;border-radius:12px;background:rgba(255,255,255,.04);border:1px solid var(--line)}
+.hop .f{font-size:26px}.hop small{display:block;color:var(--mut);font-size:11.5px}.arr{color:var(--mut)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand"><div class="logo">🧅</div><div>Tor<small>CT @TOR_ID@ · @TOR_IP@</small></div></div>
+    <div class="pill">Proxy SOCKS <b>@TOR_IP@:9050</b></div>
+  </header>
+  <div class="grid">
+    <section class="card span12"><div class="hero">
+      <div class="orb" id="orb"><div class="ring p"></div><div class="ring p p2"></div><div class="core" id="flag">🧅</div></div>
+      <div class="hero-info">
+        <div class="state" id="state">…</div><div class="server" id="server">—</div><div class="where" id="where"></div>
+        <div class="chips" id="chips"></div>
+        <div class="actions">
+          <button onclick="post('newnym')">🧅 Nouvelle identité</button>
+          <button id="bPower" class="ghost" onclick="post(S.state==='off'?'on':'off')">Couper Tor</button>
+          <button class="ghost" onclick="post('restart')">↻ Relancer Tor</button>
+        </div>
+      </div></div></section>
+
+    <section class="card span12"><h2>Circuit en cours</h2><div class="hops" id="hops"></div></section>
+
+    <section class="card span3 metric"><h2>Temps de réponse</h2><div class="v" id="mLat">—</div><div class="s" id="mLatS"></div></section>
+    <section class="card span3 metric"><h2>Réception</h2><div class="v" id="mRx">—</div><div class="s">trafic Tor en direct</div></section>
+    <section class="card span3 metric"><h2>Émission</h2><div class="v" id="mTx">—</div><div class="s">trafic Tor en direct</div></section>
+    <section class="card span3 metric"><h2>Test de vitesse <button class="ghost sm" onclick="post('speedtest')">Tester</button></h2>
+      <div class="v" id="mSpeed">—</div><div class="s" id="mSpeedS">toutes les 30 min</div></section>
+
+    <section class="card span7"><h2>Débit · 2 min <span class="legend"><span><i style="background:var(--acc2)"></i>réception</span><span><i style="background:var(--acc)"></i>émission</span></span></h2><canvas id="cRate"></canvas></section>
+    <section class="card span5"><h2>Temps de réponse · 5 min <span class="legend"><span><i style="background:var(--ko)"></i>seuil</span></span></h2><canvas id="cLat"></canvas></section>
+
+    <section class="card span8"><h2>Pays de sortie <span id="nCc" class="legend"></span></h2>
+      <input class="search" id="q" placeholder="Rechercher un pays…" oninput="renderCc(true)">
+      <div class="servers" id="ccs"></div></section>
+
+    <section class="card span4"><h2>Automatismes</h2>
+      <div class="row"><div><b>Nouveau circuit automatique</b><p>Si les requêtes échouent ou sont trop lentes ; Tor relancé si rien n'y fait.</p></div>
+        <label class="sw"><input type="checkbox" id="auto" onchange="saveSettings()"><span></span></label></div>
+      <div class="th"><label>Réponse max (ms)<input type="number" id="maxLat" min="500" max="30000" onchange="saveSettings()"></label>
+        <label>Débit min (Mbit/s)<input type="number" id="minMbps" min="0" step="0.1" onchange="saveSettings()"></label></div>
+      <div class="th"><label>Changer d'identité toutes les (min, 0 = jamais)<input type="number" id="rotate" min="0" max="1440" onchange="saveSettings()"></label></div>
+      <div class="row" style="margin-top:14px"><div><b>WireGuard via Tor</b><p>Les clients du WireGuard (CT @WG_ID@) sortent par Tor, DNS compris. Le LAN reste direct. Prioritaire sur une autre passerelle VPN. UDP bloqué (pas de QUIC).</p></div>
+        <label class="sw"><input type="checkbox" id="route" onchange="post('route',{v:this.checked?'on':'off'})"><span></span></label></div>
+      <div class="seg" id="ks">
+        <button data-v="between" onclick="post('settings',{killswitch:'between'})">Coupe-circuit entre circuits</button>
+        <button data-v="always" onclick="post('settings',{killswitch:'always'})">Toujours</button></div>
+      <p class="kshelp" id="ksHelp"></p>
+    </section>
+
+    <section class="card span6"><h2>Mémoire par pays de sortie</h2><div class="tbl"><table>
+      <thead><tr><th>Pays</th><th>Sorties</th><th>Réussite</th><th>Réponse</th><th>Débit</th></tr></thead><tbody id="stRows"></tbody></table></div></section>
+    <section class="card span6"><h2>Journal</h2><div class="log" id="log"></div>
+      <h3 style="margin-top:14px">Sorties récentes</h3><div class="log" id="hist"></div></section>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+<script>
+const $=id=>document.getElementById(id), esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt()+';');
+const flag=cc=>cc&&cc.length===2&&cc!=='??'?String.fromCodePoint(...[...cc.toUpperCase()].map(c=>127397+c.charCodeAt())):'🌐';
+const RN=new Intl.DisplayNames(['fr'],{type:'region'}), cname=cc=>{try{return cc?RN.of(cc.toUpperCase()):'?'}catch(e){return cc}};
+let S={}, ST=[], lastCc='', busy=false;
+function toast(msg,err){const t=$('toast');t.textContent=msg;t.className='toast on'+(err?' err':'');clearTimeout(t._h);t._h=setTimeout(()=>t.className='toast',3500)}
+async function post(action,body={}){
+  try{const r=await fetch('/api/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const j=await r.json(); toast(j.msg||j.error,!j.ok); refresh();}catch(e){toast('Erreur réseau',true)}}
+function saveSettings(){post('settings',{auto:$('auto').checked,max_latency:+$('maxLat').value,min_mbps:+$('minMbps').value,rotate:+$('rotate').value})}
+function dur(s){const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return(h?h+' h ':'')+(h||m?m+' min ':'')+x+' s'}
+const fmt=v=>v==null?'—':v>=100?v.toFixed(0):v>=10?v.toFixed(1):v.toFixed(2);
+const latColor=(p,max)=>p==null?'#f87171':p>max?'#f87171':p>max*.6?'#fbbf24':'#34d399';
+function chart(cv,series,opt={}){
+  const dpr=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;cv.width=w*dpr;cv.height=h*dpr;
+  const g=cv.getContext('2d');g.scale(dpr,dpr);g.clearRect(0,0,w,h);
+  const all=series.flatMap(s=>s.data.filter(v=>v!=null));let max=Math.max(opt.min||1,...all,opt.line||0)*1.15;
+  g.strokeStyle='rgba(255,255,255,.06)';g.fillStyle='rgba(255,255,255,.35)';g.font='11px system-ui';
+  for(let i=0;i<=3;i++){const y=h-18-(h-34)*i/3;g.beginPath();g.moveTo(0,y);g.lineTo(w,y);g.stroke();g.fillText(fmt(max*i/3)+(opt.unit||''),4,y-4)}
+  const X=(i,n)=>w*(i/(Math.max(n,opt.slots||n)-1||1))+(opt.slots?w*(1-n/opt.slots):0),Y=v=>h-18-(h-34)*v/max;
+  for(const s of series){const n=s.data.length;if(!n)continue;
+    if(opt.bars){const bw=Math.max(3,w/(opt.slots||n)-3);s.data.forEach((v,i)=>{const x=X(i,n)-bw/2;g.fillStyle=latColor(v,opt.line);
+      const y=v==null?18:Y(v);g.globalAlpha=.85;g.fillRect(x,y,bw,h-18-y);g.globalAlpha=1});continue}
+    g.beginPath();s.data.forEach((v,i)=>{const x=X(i,n),y=Y(v||0);i?g.lineTo(x,y):g.moveTo(x,y)});
+    g.strokeStyle=s.color;g.lineWidth=2;g.lineJoin='round';g.stroke();
+    if(s.fill){g.lineTo(X(n-1,n),h-18);g.lineTo(X(0,n),h-18);g.closePath();const gr=g.createLinearGradient(0,0,0,h);
+      gr.addColorStop(0,s.fill);gr.addColorStop(1,'transparent');g.fillStyle=gr;g.fill()}}
+  if(opt.line){g.setLineDash([5,5]);g.strokeStyle='rgba(248,113,113,.7)';g.beginPath();g.moveTo(0,Y(opt.line));g.lineTo(w,Y(opt.line));g.stroke();g.setLineDash([])}
+}
+function renderCc(force){
+  const want=S.settings.country, q=$('q').value.toLowerCase();
+  const key=JSON.stringify(S.exit_countries)+want+(S.info.cc||'')+q;if(!force&&key===lastCc)return;lastCc=key;
+  const items=S.exit_countries.filter(([cc])=>!q||(cc+' '+cname(cc)).toLowerCase().includes(q));
+  $('nCc').textContent=S.exit_countries.length?S.exit_countries.length+' pays':'liste en cours de chargement';
+  $('ccs').innerHTML=(q?'':`<div class="srv rand ${!want?'sel':''}" onclick="post('country',{cc:''})"><span class="f">🎲</span><div><b>Au hasard</b><small>Tor choisit la sortie (le plus anonyme)</small></div></div>`)+
+    items.map(([cc,n])=>`<div class="srv ${want===cc.toLowerCase()?'sel':''} ${S.info.cc===cc?'cur':''}" onclick="post('country',{cc:'${cc.toLowerCase()}'})">
+      <span class="f">${flag(cc)}</span><div>${esc(cname(cc))}<small>${n} relais de sortie</small></div></div>`).join('');
+}
+function render(){
+  const st=S.state, col={connected:'var(--ok)',connecting:'var(--warn)',off:'var(--mut)'}[st], i=S.info, s=S.settings;
+  $('orb').className='orb '+st;$('orb').style.setProperty('--c',col);$('state').style.setProperty('--c',col);
+  $('state').textContent={connected:'Connecté à Tor',connecting:'Connexion… '+S.bootstrap+' %'+(S.bootstrap_tag?' · '+S.bootstrap_tag:''),off:'Tor coupé'}[st];
+  $('flag').textContent=st==='off'?'⏻':st==='connected'?flag(i.cc):'🧅';
+  $('server').textContent=st==='connected'?cname(i.cc):'—';
+  $('where').textContent=st==='connected'?'IP de sortie '+i.ip:'';
+  $('bPower').textContent=st==='off'?'Allumer Tor':'Couper Tor';
+  const up=S.since?Math.floor(Date.now()/1000-S.since):0;
+  $('chips').innerHTML=[['Pays voulu',s.country?flag(s.country)+' '+cname(s.country):'🎲 hasard'],['Depuis',S.since?dur(up):''],
+    ['Prochaine identité',S.next_rotate?dur(Math.max(0,S.next_rotate-Math.floor(Date.now()/1000))):''],['Tor',S.version]]
+    .filter(c=>c[1]).map(c=>`<span class="chip">${c[0]} <b>${esc(c[1])}</b></span>`).join('');
+  const role=['Garde','Relais','Sortie'];
+  $('hops').innerHTML=S.circuit.length?'<div class="hop"><span class="f">🏠</span><b>Maison</b><small>@TOR_IP@</small></div>'+
+    S.circuit.map((h,k)=>`<span class="arr">→</span><div class="hop"><span class="f">${flag(h.cc)}</span><b>${esc(h.nick)}</b><small>${role[k]||'Relais'} · ${esc(cname(h.cc))}<br>${esc(h.ip)}</small></div>`).join('')+
+    '<span class="arr">→</span><div class="hop"><span class="f">🌍</span><b>Internet</b><small>voit '+esc(i.ip||'?')+'</small></div>':'<div class="empty">Pas encore de circuit.</div>';
+  const lat=S.probes.filter(p=>p!=null), last=S.probes[S.probes.length-1];
+  $('mLat').innerHTML=last==null?'—':fmt(last/1000)+'<small>s</small>';
+  $('mLatS').textContent=S.window?`${S.fails}/${S.window} échecs · seuil ${s.max_latency/1000} s`:'';
+  $('mRx').innerHTML=S.rx.length?fmt(S.rx[S.rx.length-1])+'<small>Mbit/s</small>':'—';
+  $('mTx').innerHTML=S.tx.length?fmt(S.tx[S.tx.length-1])+'<small>Mbit/s</small>':'—';
+  $('mSpeed').innerHTML=S.speed_running?'<span class="spin"></span>':S.speed?fmt(S.speed.mbps)+'<small>Mbit/s</small>':'—';
+  if(S.speed)$('mSpeedS').textContent='dernier : '+new Date(S.speed.at*1000).toLocaleTimeString('fr-FR')+' · '+cname(S.speed.cc);
+  chart($('cRate'),[{data:S.rx,color:'#22d3ee',fill:'rgba(34,211,238,.25)'},{data:S.tx,color:'#9b59d0'}],{slots:120,unit:''});
+  chart($('cLat'),[{data:S.probes}],{bars:true,slots:20,line:s.max_latency,min:1000});
+  if(document.activeElement.tagName!=='INPUT'){$('auto').checked=s.auto;$('maxLat').value=s.max_latency;$('minMbps').value=s.min_mbps;$('rotate').value=s.rotate}
+  $('route').checked=S.route_wanted==='on';
+  [...$('ks').children].forEach(b=>b.classList.toggle('on',b.dataset.v===s.killswitch));
+  $('ksHelp').textContent=(s.killswitch==='between'?'Bloqué pendant les relances et pannes de Tor ; si tu coupes Tor exprès, le WireGuard repasse en direct.':'Jamais en direct : Tor coupé = plus d’Internet pour les clients WireGuard.')+
+    (S.route==='?'?' ⚠️ CT @WG_ID@ injoignable.':S.route!==S.route_wanted?' (application en cours…)':'');
+  const ic={ok:'🟢',switch:'🔀',warn:'🟠',error:'🔴',info:'•'}, tm=t=>new Date(t*1000).toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});
+  $('log').innerHTML=S.events.map(e=>`<div><time>${tm(e.t)}</time><span>${ic[e.kind]||'•'} ${esc(e.text)}</span></div>`).join('')||'<div class="empty">Rien pour l’instant.</div>';
+  $('hist').innerHTML=S.history.map(h=>`<div><time>${tm(h.t)}</time><span>${flag(h.cc)} ${esc(cname(h.cc))} · ${esc(h.ip)}</span></div>`).join('')||'<div class="empty">—</div>';
+  renderCc();
+}
+function renderStats(){
+  $('stRows').innerHTML=ST.map(r=>`<tr><td>${flag(r.cc)} ${esc(cname(r.cc))}</td><td>${r.exits}</td><td>${r.reliability==null?'—':r.reliability+' %'}</td>
+    <td>${r.latency==null?'—':fmt(r.latency/1000)+' s'}</td><td>${r.mbps==null?'—':fmt(r.mbps)+' Mbit/s'}</td></tr>`).join('')||'<tr><td colspan="5" class="empty">Aucune mesure pour l’instant.</td></tr>';
+}
+async function refreshStats(){try{ST=await (await fetch('/api/stats')).json();renderStats()}catch(e){}}
+async function refresh(){if(busy)return;busy=true;try{S=await (await fetch('/api/status')).json();render()}catch(e){$('state').textContent='Interface injoignable'}busy=false}
+refresh();setInterval(refresh,1000);refreshStats();setInterval(refreshStats,30000);
+</script>
+</body>
+</html>

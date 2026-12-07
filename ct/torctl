@@ -1,0 +1,17 @@
+#!/bin/bash
+# torctl : pilotage du CT Tor en ligne de commande (passe par l'interface web locale)
+set -euo pipefail
+api() { curl -fsS -X POST -H 'Content-Type: application/json' -d "${2:-{\}}" "http://127.0.0.1/api/$1" | python3 -c 'import json,sys;print(json.load(sys.stdin)["msg"])'; }
+case "${1:-status}" in
+  status)  curl -fsS http://127.0.0.1/api/status | python3 -c '
+import json,sys; s=json.load(sys.stdin); i=s["info"]
+print(f"état : {s[\"state\"]} (amorçage {s[\"bootstrap\"]} %)")
+print(f"sortie : {i.get(\"ip\",\"?\")} {i.get(\"cc\",\"\")}  ·  pays voulu : {s[\"settings\"][\"country\"].upper() or \"hasard\"}")
+print("circuit : " + " → ".join(f"{h[\"nick\"]} ({h[\"cc\"] or \"?\"})" for h in s["circuit"]))
+print(f"WireGuard par Tor : {s[\"route\"]}")' ;;
+  new)     api newnym ;;
+  on|off|restart) api "$1" ;;
+  country) c=${2:?code pays (fr, de…) ou any}; [ "$c" = any ] && c=""; api country "{\"cc\":\"$c\"}" ;;
+  route)   api route "{\"v\":\"${2:?on ou off}\"}" ;;
+  *)       echo "usage : torctl status|new|on|off|restart|country <cc|any>|route on|off" >&2; exit 2 ;;
+esac

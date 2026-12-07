@@ -1,0 +1,10 @@
+[Unit]
+Description=Interface web Tor
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/lib/torct/webui.py
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

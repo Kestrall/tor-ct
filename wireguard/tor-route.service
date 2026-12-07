@@ -1,0 +1,12 @@
+[Unit]
+Description=Routage WireGuard via Tor (selon /etc/tor-route.state)
+After=network-online.target wg-quick@@WG_IF@.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/tor-route apply
+
+[Install]
+WantedBy=multi-user.target
