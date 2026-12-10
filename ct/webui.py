@@ -9,8 +9,10 @@ Un fil de surveillance :
 - change d'identité toutes les N minutes si la rotation est réglée ;
 - fait sortir (ou non) les clients du WireGuard (CT @WG_ID@) par Tor, avec coupe-circuit.
 """
+import base64
 import json
 import os
+import random
 import re
 import socket
 import statistics
@@ -28,6 +30,8 @@ C = Path("/etc/tor-ct")
 VAR = Path("/var/lib/tor-ct")
 SETTINGS = C / "settings.json"
 STATS = VAR / "stats.json"
+NODES = VAR / "nodes.json"                # mémoire par relais de sortie (mode intelligent)
+HALF_LIFE, NODE_WINDOW = 14 * 86400, 60 * 86400
 ROUTE_WANTED = C / "route_wanted"        # souhait : WireGuard du CT @WG_ID@ par Tor (on/off)
 TORRC = Path("/etc/tor/torrc")
 CTRL, COOKIE = "/run/tor/control", "/run/tor/control.authcookie"
@@ -79,7 +83,7 @@ def settings():
 
 def write_torrc(s=None):
     cc = (s or settings())["country"]
-    exit_ = f"ExitNodes {{{cc}}}\nStrictNodes 1" if cc else "# pays de sortie : au hasard (choix de Tor)"
+    exit_ = f"ExitNodes {{{cc}}}\nStrictNodes 1" if cc and cc != "smart" else "# pays de sortie : au hasard (choix de Tor)"
     TORRC.write_text(TORRC_TEMPLATE.replace("{exit}", exit_))
 
 
@@ -258,11 +262,88 @@ class Stats:
         return sorted(out, key=lambda x: -x["probes"])
 
 
+class Nodes:
+    """Mémoire par relais de sortie (empreinte) et choix « intelligent », comme le CT FastestVPN :
+    note /100 = fiabilité × (60 % débit + 40 % temps de réponse), mesures récentes plus lourdes (demi-vie 14 j).
+    Choix : 3 sorties tirées parmi les 8 meilleures (pondéré par note²), ou 20 % du temps découverte (Tor libre)."""
+
+    def __init__(self, path=NODES):
+        self.path = path
+        try:
+            self.d = json.loads(path.read_text())
+        except (OSError, ValueError):
+            self.d = {}
+        self.lock = threading.Lock()
+        self.saved_at = 0
+        self.bad = {}                     # empreinte -> horodatage : écartée 30 min après un problème
+        self.pick = {"fps": [], "why": ""}
+
+    def add(self, fp, nick, cc, key, v):
+        """key « p » : requête (ms ou None = échec) ; « s » : test de vitesse (Mbit/s)."""
+        if not fp:
+            return
+        now = int(time.time())
+        with self.lock:
+            e = self.d.setdefault(fp, {"nick": nick, "cc": cc, "p": [], "s": [], "last": now})
+            e["nick"], e["cc"], e["last"] = nick or e["nick"], cc or e["cc"], now
+            e[key] = (e[key] + [[now, v]])[-(60 if key == "p" else 20):]
+            if key == "s" or now - self.saved_at > 60:
+                self.d = {k: x for k, x in self.d.items() if now - x["last"] < NODE_WINDOW}
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self.path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(self.d))
+                tmp.replace(self.path)
+                self.saved_at = now
+
+    def scores(self, max_latency, alive=()):
+        now = time.time()
+        w = lambda t: 0.5 ** ((now - t) / HALF_LIFE)
+
+        def wmean(pairs):
+            pairs = [(t, v) for t, v in pairs if v is not None]
+            tw = sum(w(t) for t, _ in pairs)
+            return sum(w(t) * v for t, v in pairs) / tw if tw else None
+
+        with self.lock:
+            items = [(fp, dict(e)) for fp, e in self.d.items()]
+        speeds = {fp: wmean(e["s"]) for fp, e in items}
+        best = max([v for v in speeds.values() if v] + [5])
+        out = []
+        for fp, e in items:
+            ok = sum(w(t) for t, v in e["p"] if v is not None)
+            rel = (ok + 1) / (sum(w(t) for t, _ in e["p"]) + 2)          # a priori : 1 réussite, 1 échec
+            lat, sp = wmean(e["p"]), speeds[fp]
+            ls = max(0.0, min(1.0, (max_latency - lat) / (max_latency - 300))) if lat is not None else 0.5
+            ss = min(1.0, sp / best) if sp is not None else 0.5
+            out.append({"fp": fp, "nick": e["nick"], "cc": e["cc"], "score": round(100 * rel * (0.6 * ss + 0.4 * ls), 1),
+                        "reliability": round(rel * 100), "latency": round(lat) if lat is not None else None,
+                        "mbps": round(sp, 2) if sp is not None else None, "probes": len(e["p"]), "tests": len(e["s"]),
+                        "last": e["last"], "online": not alive or fp in alive, "chosen": fp in self.pick["fps"],
+                        "bad": now - self.bad.get(fp, 0) < 1800})
+        return sorted(out, key=lambda x: -x["score"])
+
+    def choose(self, max_latency, alive=()):
+        good = [n for n in self.scores(max_latency, alive) if n["probes"] >= 3 and n["online"] and not n["bad"]]
+        if len(good) < 3 or random.random() < 0.2:
+            self.pick = {"fps": [], "why": "découverte : Tor choisit librement, pour apprendre de nouvelles sorties"}
+        else:
+            top, fps = good[:8], []
+            while len(fps) < 3:
+                n = random.choices(top, weights=[max(x["score"], 1) ** 2 for x in top])[0]
+                top.remove(n)
+                fps.append(n)
+            self.pick = {"fps": [n["fp"] for n in fps], "why": "favoris : " + ", ".join(
+                f"{n['nick']} ({n['cc'] or '?'}, {n['score']:.0f}/100)" for n in fps)}
+        return self.pick
+
+
 class Monitor:
     def __init__(self):
         self.lock = threading.Lock()
         self.events = deque(maxlen=40)
         self.stats = Stats()
+        self.nodes = Nodes()
+        self.exit_fps = set()             # empreintes des relais de sortie du consensus
         self.route = "off"
         self.route_at = 0
         self.exit_countries = []          # [(cc, nombre de relais de sortie)] tiré du consensus
@@ -288,6 +369,7 @@ class Monitor:
         self.last_probe = 0
         self.probe_running = False
         self.info = {}                    # {ip, cc} de la sortie vue par la dernière requête réussie
+        self.exit = {}                    # {fp, nick, cc} du relais de sortie de la dernière requête réussie
         self.speed = None
         self.speed_running = False
         self.speed_due = time.time() + 20 if up else 0
@@ -338,12 +420,28 @@ class Monitor:
             if info["ip"] != self.info.get("ip"):
                 self.on_new_exit(info)
             self.info = info
+            fp = self.exit_of(self.probe_circ)
+            if fp:
+                r = self.relay(fp)
+                self.exit = {"fp": fp, "nick": r["nick"], "cc": info["cc"] or r["cc"]}
             self.fail_streak = 0
             self.newnym_fail_streak = 0
         else:
             self.fail_streak += 1
         self.stats.probe((info or self.info).get("cc"), ms)
+        self.nodes.add(self.exit.get("fp"), self.exit.get("nick"), self.exit.get("cc"), "p", ms)
         self.check_quality()
+
+    def exit_of(self, cid):
+        """Empreinte du dernier relais (la sortie) du circuit cid."""
+        try:
+            for line in CTL.getinfo("circuit-status").get("circuit-status", "").splitlines():
+                f = line.split()
+                if cid and len(f) >= 3 and f[0] == cid:
+                    return f[2].split(",")[-1].split("~")[0].lstrip("$")
+        except OSError:
+            pass
+        return None
 
     def on_new_exit(self, info):
         first = not self.info
@@ -371,6 +469,7 @@ class Monitor:
         self.speed_due = time.time() + SPEED_EVERY
         if self.info.get("cc"):
             self.stats.speed(self.info["cc"], mbps)
+        self.nodes.add(self.exit.get("fp"), self.exit.get("nick"), self.exit.get("cc"), "s", mbps)
         s = settings()
         if mbps < s["min_mbps"]:
             self.slow_strikes += 1
@@ -446,16 +545,19 @@ class Monitor:
             return
         self.exits_at = time.time() - 3300          # en cas d'échec : nouvel essai dans 5 min
         ns = CTL.getinfo("ns/all").get("ns/all", "")
-        ips, ip = [], None
+        ips, ip, fps = [], None, set()
         for line in ns.splitlines():
             if line.startswith("r "):
                 f = line.split()
-                ip = f[6] if len(f) > 6 else None
+                ip, fp = (f[6], base64.b64decode(f[2] + "=" * (-len(f[2]) % 4)).hex().upper()) if len(f) > 6 else (None, None)
             elif line.startswith("s ") and ip:
                 flags = line.split()
                 if "Exit" in flags and "BadExit" not in flags and "Running" in flags:
                     ips.append(ip)
+                    fps.add(fp)
                 ip = None
+        if fps:
+            self.exit_fps = fps
         counts = {}
         for k in range(0, len(ips), 200):
             batch = ips[k:k + 200]
@@ -469,6 +571,12 @@ class Monitor:
 
     # --- décisions ----------------------------------------------------------
     def newnym(self, why, kind="switch"):
+        s = settings()
+        if s["country"] == "smart":       # mode intelligent : choisir les sorties avant le nouveau circuit
+            p = self.nodes.choose(s["max_latency"], self.exit_fps)
+            CTL.ok('SETCONF ExitNodes="' + ",".join("$" + f for f in p["fps"]) + '" StrictNodes=1'
+                   if p["fps"] else "SETCONF ExitNodes StrictNodes")
+            why += " · 🧠 " + p["why"]
         ok, msg = CTL.ok("SIGNAL NEWNYM")
         if ok:
             self.newnym_at = time.time()
@@ -549,6 +657,8 @@ class Monitor:
             return self.restart_tor(why)
         if self.want_newnym:
             why, self.want_newnym = self.want_newnym, None
+            if self.exit.get("fp"):       # sortie fautive : écartée du choix intelligent pendant 30 min
+                self.nodes.bad[self.exit["fp"]] = time.time()
             self.newnym(why)
 
         if active:
@@ -579,6 +689,8 @@ class Monitor:
             self.reset(int(time.time()))
             self.first_bytes = self.traffic()
             self.event("ok", "Tor est prêt (réseau joint)")
+            if settings()["country"] == "smart":
+                self.newnym("mode intelligent", kind="info")
         elif not ready and self.up:
             self.reset(None)
             self.event("warn" if tor_wanted() else "info", "Tor arrêté" if not active else "Tor a perdu le réseau")
@@ -622,11 +734,168 @@ class Monitor:
             "speed": self.speed, "speed_running": self.speed_running,
             "next_rotate": int(self.rotate_at + settings()["rotate"] * 60) if settings()["rotate"] and self.up else None,
             "route": self.route, "route_wanted": read(ROUTE_WANTED) or self.route, "settings": settings(),
-            "exit_countries": self.exit_countries, "events": events,
+            "exit_countries": self.exit_countries, "events": events, "exit": self.exit, "smart": self.nodes.pick,
         }
 
 
 MON = Monitor()
+
+
+class Gateway:
+    """Passerelle de la maison : CT, VM et appareils DHCP cochés sortent par Tor (TCP + DNS, le reste est jeté).
+
+    Le choix est dans /etc/tor-ct/gateway.json. L'hôte Proxmox applique (tor-gw via clé SSH restreinte) :
+    passerelle + DNS des CT, ipconfig0 des VM cloud-init, option DHCP de Pi-hole. Ici on tient à jour les listes
+    protégées (tor_mac / tor_src, gardées dans un fichier inclus par nftables pour survivre à un rechargement),
+    le routage (ip_forward seulement si le pare-feu est chargé) et les chaînes « direct »."""
+    CONF = C / "gateway.json"
+    SRC = C / "tor_src.nft"
+    HOST = ["ssh", "-i", str(C / "host_key"), "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+            "-o", "StrictHostKeyChecking=accept-new", "root@@PVE_IP@"]
+    WG_IP = "@WG_IP@"
+    DNS = "@DNS@"                         # DNS de la maison, pour le mode « direct » (Tor coupé exprès)
+
+    def __init__(self):
+        self.inv = None
+        self.inv_at = 0
+        self.applied_at = 0
+        self.error = ""
+        self.last = None
+        self.direct = None
+        self.lock = threading.Lock()
+
+    def choice(self):
+        try:
+            d = json.loads(self.CONF.read_text())
+            return {"cts": [int(x) for x in d.get("cts", [])], "vms": [int(x) for x in d.get("vms", [])],
+                    "macs": [str(m).lower() for m in d.get("macs", [])]}
+        except (OSError, ValueError):
+            return {"cts": [], "vms": [], "macs": []}
+
+    def host(self, *args, data=None):
+        p = subprocess.run(self.HOST + list(args), input=data, capture_output=True, text=True, timeout=120)
+        if p.returncode:
+            raise RuntimeError((p.stderr or p.stdout).strip()[-200:] or f"code {p.returncode}")
+        return p.stdout
+
+    def inventory(self, force=False):
+        with self.lock:
+            if force or not self.inv or time.time() - self.inv_at > 60:
+                try:
+                    self.inv = json.loads(self.host("inventory"))
+                    self.inv_at = time.time()
+                    self.error = ""
+                except Exception as e:
+                    self.error = f"hôte Proxmox injoignable : {e}"
+            return self.inv
+
+    def apply(self):
+        ch = self.choice()
+        self.update_sets()                # protégés AVANT que l'hôte ne les envoie ici
+        out = json.loads(self.host("apply", data=json.dumps({**ch, "killswitch": settings()["killswitch"]})))
+        self.applied_at = time.time()
+        self.inventory(force=True)
+        self.update_sets()
+        return out.get("changed", [])
+
+    def protected(self):
+        """(IP, MAC) qui ne doivent sortir que par Tor."""
+        inv, ch = self.inv or {}, self.choice()
+        ips, macs = {self.WG_IP}, set(ch["macs"])
+        for c in inv.get("cts", []):
+            if c["id"] in ch["cts"]:
+                ips.add(c["ip"])
+                macs.add(c["mac"])
+        for v in inv.get("vms", []):
+            if v["id"] in ch["vms"]:
+                ips.add(v["ip"])
+                macs.add(v.get("mac", ""))
+        ips |= {d["ip"] for d in inv.get("devices", []) if d["mac"] in ch["macs"]}
+        return (sorted(i for i in ips if re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", i or "")),
+                sorted(m for m in macs if re.fullmatch(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}", m or "")))
+
+    def update_sets(self):
+        ips, macs = self.protected()
+        if (ips, macs) == self.last:
+            return
+        body = "add element inet torct tor_src { " + ", ".join(ips) + " }\n"
+        if macs:
+            body += "add element inet torct tor_mac { " + ", ".join(macs) + " }\n"
+        self.SRC.write_text(body)
+        # ajoute d'abord, retire ensuite : un élément coché n'est jamais une seconde hors des listes
+        subprocess.run(["nft", "-f", str(self.SRC)], check=True)
+        for name, keep in (("tor_src", ips), ("tor_mac", macs)):
+            cur = subprocess.run(["nft", "-j", "list", "set", "inet", "torct", name], capture_output=True, text=True).stdout
+            try:
+                elems = json.loads(cur)["nftables"][1]["set"].get("elem", [])
+            except (ValueError, KeyError, IndexError):
+                elems = []
+            stale = [e for e in elems if isinstance(e, str) and e not in keep]
+            if stale:
+                subprocess.run(["nft", "delete", "element", "inet", "torct", name, "{", ", ".join(stale), "}"])
+        self.last = (ips, macs)
+
+    def ensure_forward(self):
+        """Routage seulement si le pare-feu (et son coupe-circuit) est bien chargé ; jamais de redirections ICMP
+        (sinon le CT dirait aux appareils « passez directement par la box » et ils contourneraient Tor)."""
+        fw = subprocess.run(["nft", "list", "chain", "inet", "torct", "forward"], capture_output=True).returncode == 0
+        want = "1" if fw else "0"
+        if read("/proc/sys/net/ipv4/ip_forward") != want:
+            subprocess.run(["sysctl", "-q", "-w", "net.ipv4.conf.all.send_redirects=0",
+                            "net.ipv4.conf.default.send_redirects=0", "net.ipv4.conf.eth0.send_redirects=0",
+                            f"net.ipv4.ip_forward={want}"])
+            self.last = None              # pare-feu rechargé : remettre les listes
+            self.direct = None
+        return fw
+
+    def set_direct(self, on):
+        """Tor coupé exprès en mode « entre circuits » : les éléments cochés sortent par la box (DNS de la maison)."""
+        if on == self.direct:
+            return
+        for ch in ("direct_nat", "direct_fwd"):
+            subprocess.run(["nft", "flush", "chain", "inet", "torct", ch], check=True)
+        if on:
+            subprocess.run(["nft", "add", "rule", "inet", "torct", "direct_nat", "meta", "l4proto", "{", "tcp,", "udp", "}",
+                            "th", "dport", "53", "fib", "daddr", "type", "local", "dnat", "ip", "to", self.DNS], check=True)
+            subprocess.run(["nft", "add", "rule", "inet", "torct", "direct_nat", "accept"], check=True)
+            subprocess.run(["nft", "add", "rule", "inet", "torct", "direct_fwd", "iifname", "eth0", "oifname", "eth0",
+                            "accept"], check=True)
+        else:                             # retour par Tor : couper ce qui était ouvert en direct
+            subprocess.run(["conntrack", "-D", "--mark", "7"], capture_output=True)
+        self.direct = on
+
+    def tick(self):
+        if not self.ensure_forward():
+            return
+        self.set_direct(settings()["killswitch"] == "between" and not tor_wanted())
+        if self.CONF.exists() and time.time() - self.applied_at > 300:
+            try:                          # réapplique régulièrement (retour après un arrêt, CT recréé…)
+                self.apply()
+            except Exception as e:
+                self.error = f"application impossible : {e}"
+                self.applied_at = time.time() - 240      # nouvel essai dans 1 min
+        elif time.time() - self.inv_at > 300:
+            self.inventory(force=True)
+        self.update_sets()
+
+    def state(self):
+        inv = self.inventory() or {}
+        return {"cts": inv.get("cts", []), "vms": inv.get("vms", []), "devices": inv.get("devices", []),
+                "dhcp": inv.get("dhcp", False), "failsafe": inv.get("failsafe", False), "chosen": self.choice(),
+                "error": self.error, "applied_at": int(self.applied_at) or None}
+
+
+GW = Gateway()
+
+
+def gateway_loop():
+    """Fil séparé : les appels à l'hôte (quelques secondes) ne doivent pas retarder la surveillance de Tor."""
+    while True:
+        try:
+            GW.tick()
+        except Exception as e:
+            GW.error = str(e)[:200]
+        time.sleep(5)
 
 
 def act(a, body):
@@ -652,17 +921,20 @@ def act(a, body):
         return True, "Tor relancé"
     if a == "country":
         cc = str(body.get("cc", "")).lower()
-        if cc and not re.fullmatch(r"[a-z]{2}", cc):
+        if cc and cc != "smart" and not re.fullmatch(r"[a-z]{2}", cc):
             return False, "pays invalide"
         s["country"] = cc
         SETTINGS.write_text(json.dumps(s))
         write_torrc(s)
-        if tor_active():
+        if tor_active() and cc == "smart":
+            MON.newnym("mode intelligent", kind="info")       # newnym applique le choix des sorties
+        elif tor_active():
             ok, msg = CTL.ok(f'SETCONF ExitNodes="{{{cc}}}" StrictNodes=1' if cc else "SETCONF ExitNodes StrictNodes")
             if not ok:
                 return False, msg
             MON.newnym(f"pays de sortie {cc.upper() or 'au hasard'}", kind="info")
-        return True, f"Sortie : {cc.upper()}" if cc else "Sortie : pays au hasard"
+        return True, "Sortie : 🧠 intelligente (meilleurs nœuds appris)" if cc == "smart" else \
+            f"Sortie : {cc.upper()}" if cc else "Sortie : pays au hasard"
     if a == "route" and body.get("v") in ("on", "off"):
         ROUTE_WANTED.write_text(body["v"])
         MON.refresh_route(force=True)
@@ -708,6 +980,8 @@ class H(BaseHTTPRequestHandler):
             self.send(200, json.dumps(MON.status()))
         elif path == "/api/stats":
             self.send(200, json.dumps(MON.stats.table()))
+        elif path == "/api/nodes":
+            self.send(200, json.dumps(MON.nodes.scores(settings()["max_latency"], MON.exit_fps)[:100]))
         else:
             self.send(404, '{"error":"introuvable"}')
 

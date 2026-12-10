@@ -1,0 +1,6 @@
+[Unit]
+Description=Tor : si le CT Tor est mort (mode entre circuits), tout ce qu'il routait repasse par la box
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tor-gw failsafe

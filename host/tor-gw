@@ -1,0 +1,321 @@
+#!/usr/bin/env python3
+"""tor-gw (hôte Proxmox) : fait sortir des CT, des VM et des appareils DHCP par le CT Tor (@TOR_ID@, @TOR_IP@).
+
+Appelé UNIQUEMENT par le CT Tor via une clé SSH restreinte (command="/usr/local/sbin/tor-gw ssh"),
+et par tor-gw-failsafe.timer. Sous-commandes :
+  inventory          JSON : CT, VM cloud-init, appareils DHCP (Pi-hole), avec leur passerelle actuelle
+  apply   (stdin)    {"cts": [vmid…], "vms": [vmid…], "macs": [mac…], "killswitch": "between|always"} → idempotent
+  failsafe           (timer) en mode « entre circuits », si le CT Tor est mort depuis 3 min :
+                     tout le monde repasse par la box ; le CT Tor réapplique à son retour.
+
+Ce que ça change, et rien d'autre :
+  - CT : passerelle (gw= du net0, immédiat) et DNS (nameserver, + /etc/resolv.conf du CT s'il tourne) → CT Tor.
+    Le DNS d'origine est gardé et remis quand on décoche ;
+  - VM cloud-init : gw= de ipconfig0 et nameserver → CT Tor (pris en compte au prochain démarrage de la VM) ;
+  - Pi-hole (CT @DHCP_CT@) : /etc/dnsmasq.d/91-tor-ct.conf, passerelle ET DNS DHCP = CT Tor pour les MAC choisies.
+Un CT ou un appareil qui passe déjà par une autre passerelle (autre CT VPN…) n'est jamais touché.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+GW_TOR, GW_BOX, TOR_CT = "@TOR_IP@", "@GATEWAY@", "@TOR_ID@"
+DHCP_CT = "@DHCP_CT@"                 # CT qui fait le DHCP de la maison (Pi-hole) ; vide = pas d'appareils DHCP
+WG_CT = "@WG_ID@"
+# CT jamais routés par Tor (config.env, GW_LOCKED) : ils reçoivent des connexions d'Internet, font le DNS/DHCP…
+LOCKED = {i: "verrouillé (accès entrant ou service de la maison)" for i in "@GW_LOCKED@".split() if i.isdigit()}
+LOCKED[TOR_CT] = "c'est la passerelle elle-même"
+if DHCP_CT.isdigit():
+    LOCKED[DHCP_CT] = "DNS et DHCP de la maison : ne doit dépendre que de la box"
+STATE = Path("/var/lib/tor-gw/state.json")
+DNSMASQ_DIR = "/etc/dnsmasq.d"
+DNSMASQ_FILE = f"{DNSMASQ_DIR}/91-tor-ct.conf"
+MAC_RE = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
+
+
+def run(*cmd, data=None, check=True):
+    p = subprocess.run(cmd, input=data, capture_output=True, text=True, timeout=60)
+    if check and p.returncode:
+        raise RuntimeError(f"{' '.join(cmd[:4])}… : {p.stderr.strip()[:200]}")
+    return p.stdout
+
+
+def load_state():
+    try:
+        st = json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        st = {}
+    return {"cts": [], "vms": [], "macs": [], "killswitch": "between", "failsafe": False, "dead_since": None,
+            "saved": {}, **st}
+
+
+def save_state(st):
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = STATE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(st))
+    os.replace(tmp, STATE)
+
+
+def main_section(text):
+    """Configuration courante (sans les sections [pending] et d'instantanés)."""
+    return text.split("\n[", 1)[0]
+
+
+def opt(text, key):
+    m = re.search(rf"^{key}: (.*)$", text, re.M)
+    return m.group(1).strip() if m else ""
+
+
+def kv(s):
+    return dict(x.split("=", 1) for x in s.split(",") if "=" in x)
+
+
+def with_gw(s, gw):
+    return ",".join(f"gw={gw}" if p.startswith("gw=") else p for p in s.split(","))
+
+
+def route_of(gw):
+    return "tor" if gw == GW_TOR else "box" if gw == GW_BOX else "other"
+
+# ------------------------------------------------------------------ CT
+
+
+def cts():
+    out = []
+    for line in run("pct", "list").splitlines()[1:]:
+        f = line.split()
+        vmid, status = f[0], f[1]
+        conf = main_section(Path(f"/etc/pve/lxc/{vmid}.conf").read_text())
+        net0 = opt(conf, "net0")
+        if not net0:
+            continue
+        o = kv(net0)
+        gw = o.get("gw", "")
+        out.append({"id": int(vmid), "name": opt(conf, "hostname") or vmid, "running": status == "running",
+                    "ip": o.get("ip", "").split("/")[0], "gw": gw, "route": route_of(gw),
+                    "mac": o.get("hwaddr", "").lower(), "net0": net0, "ns": opt(conf, "nameserver"),
+                    "locked": LOCKED.get(vmid)})
+    return out
+
+
+def ct_resolv(ct, body):
+    """Réécrit /etc/resolv.conf du CT en marche (la config Proxmox, elle, ne s'applique qu'au prochain démarrage)."""
+    if ct["running"]:
+        run("pct", "exec", str(ct["id"]), "--", "sh", "-c",
+            '[ -L /etc/resolv.conf ] || [ -e /etc/.pve-ignore.resolv.conf ] || cat > /etc/resolv.conf', data=body)
+
+
+def ct_set(ct, to_tor, st):
+    """Bascule un CT ; renvoie True s'il a changé. Les passerelles « exotiques » (autre VPN…) ne sont pas touchées."""
+    key = f"ct{ct['id']}"
+    if ct["route"] == "other" or (ct["route"] == "tor") == to_tor:
+        return False
+    if to_tor:
+        cur = ""
+        if ct["running"]:
+            cur = subprocess.run(["pct", "exec", str(ct["id"]), "--", "cat", "/etc/resolv.conf"],
+                                 capture_output=True, text=True).stdout
+        st["saved"][key] = {"ns": ct["ns"], "resolv": cur}
+        save_state(st)                    # le DNS d'origine est noté AVANT de toucher à quoi que ce soit
+        run("pct", "set", str(ct["id"]), "--net0", with_gw(ct["net0"], GW_TOR), "--nameserver", GW_TOR)
+        ct_resolv(ct, f"# Géré par tor-gw : DNS par Tor\nnameserver {GW_TOR}\n")
+    else:
+        sv = st["saved"].get(key, {})
+        run("pct", "set", str(ct["id"]), "--net0", with_gw(ct["net0"], GW_BOX))
+        if sv.get("ns") and sv["ns"] != GW_TOR:
+            run("pct", "set", str(ct["id"]), "--nameserver", sv["ns"])
+        else:
+            run("pct", "set", str(ct["id"]), "--delete", "nameserver")
+        if sv.get("resolv") and GW_TOR not in sv["resolv"]:
+            ct_resolv(ct, sv["resolv"])
+        elif sv.get("ns") and sv["ns"] != GW_TOR:
+            ct_resolv(ct, "".join(f"nameserver {n}\n" for n in sv["ns"].replace(",", " ").split()))
+        else:                             # rien de noté : DNS de l'hôte (comme Proxmox sans nameserver)
+            ct_resolv(ct, Path("/etc/resolv.conf").read_text())
+        st["saved"].pop(key, None)
+        save_state(st)
+    return True
+
+# ------------------------------------------------------------------ VM
+
+
+def vms():
+    """VM : celles en cloud-init avec une IP fixe se règlent par ipconfig0 ; les autres par DHCP (MAC)."""
+    ci, macs = [], {}
+    running = {l.split()[0]: l.split()[2] == "running" for l in run("qm", "list").splitlines()[1:] if l.split()}
+    for conf in Path("/etc/pve/qemu-server").glob("*.conf"):
+        vmid, text = conf.stem, main_section(conf.read_text())
+        if opt(text, "template") == "1":
+            continue
+        name = opt(text, "name") or vmid
+        ipc = opt(text, "ipconfig0")
+        o = kv(ipc)
+        if ipc and o.get("ip", "dhcp") not in ("dhcp", "") and o.get("gw"):
+            ci.append({"id": int(vmid), "name": name, "running": running.get(vmid, False),
+                       "ip": o["ip"].split("/")[0], "gw": o["gw"], "route": route_of(o["gw"]),
+                       "ipconfig0": ipc, "ns": opt(text, "nameserver"), "locked": LOCKED.get(vmid)})
+            continue
+        for mac in re.findall(r"^net\d+: [a-z0-9]+=([0-9A-Fa-f:]{17})", text, re.M):
+            macs[mac.lower()] = f"VM {vmid} {name}"
+    return ci, macs
+
+
+def vm_set(vm, to_tor, st):
+    key = f"vm{vm['id']}"
+    if vm["route"] == "other" or (vm["route"] == "tor") == to_tor:
+        return False
+    if to_tor:
+        st["saved"][key] = {"ns": vm["ns"]}
+        save_state(st)
+        run("qm", "set", str(vm["id"]), "--ipconfig0", with_gw(vm["ipconfig0"], GW_TOR), "--nameserver", GW_TOR)
+    else:
+        ns = st["saved"].get(key, {}).get("ns")
+        run("qm", "set", str(vm["id"]), "--ipconfig0", with_gw(vm["ipconfig0"], GW_BOX))
+        if ns and ns != GW_TOR:
+            run("qm", "set", str(vm["id"]), "--nameserver", ns)
+        else:
+            run("qm", "set", str(vm["id"]), "--delete", "nameserver")
+        st["saved"].pop(key, None)
+        save_state(st)
+    return True
+
+# ------------------------------------------------------------------ appareils DHCP
+
+
+def dhcp(*args, data=None):
+    return run("pct", "exec", DHCP_CT, "--", *args, data=data)
+
+
+def other_macs():
+    """MAC déjà envoyées vers une autre passerelle par un autre fichier dnsmasq (ex. CT FastestVPN)."""
+    out = dhcp("sh", "-c", f"for f in {DNSMASQ_DIR}/*.conf; do [ \"$f\" = {DNSMASQ_FILE} ] || cat \"$f\"; done 2>/dev/null")
+    return {m.lower() for m in re.findall(r"^dhcp-mac=set:[^,]+,([0-9A-Fa-f:]{17})", out, re.M)}
+
+
+def devices(ct_macs, vm_macs):
+    if not DHCP_CT.isdigit():
+        return []
+    devs = {}
+    for line in dhcp("cat", "/etc/pihole/dhcp.leases").splitlines():
+        f = line.split()
+        if len(f) >= 4 and MAC_RE.match(f[1].lower()):
+            devs[f[1].lower()] = {"mac": f[1].lower(), "ip": f[2], "host": "" if f[3] == "*" else f[3]}
+    try:
+        hosts = dhcp("pihole-FTL", "--config", "dhcp.hosts")
+    except RuntimeError:
+        hosts = ""
+    for mac, ip in re.findall(r"([0-9a-fA-F:]{17}),(\d+\.\d+\.\d+\.\d+)", hosts):
+        devs.setdefault(mac.lower(), {"mac": mac.lower(), "ip": ip, "host": ""})
+    for mac in vm_macs:                   # VM éteinte ou jamais vue : réglable quand même par sa MAC
+        devs.setdefault(mac, {"mac": mac, "ip": "", "host": ""})
+    others = other_macs()
+    out = []
+    for mac, d in devs.items():
+        if mac in ct_macs or d["ip"] in (GW_BOX, GW_TOR):
+            continue
+        out.append({**d, "name": vm_macs.get(mac) or d["host"] or mac, "kind": "vm" if mac in vm_macs else "device",
+                    "other": mac in others})
+    return sorted(out, key=lambda d: (d["kind"] != "vm", d["name"].lower()))
+
+
+def write_dhcp(macs):
+    """Écrit le fichier dnsmasq de Pi-hole et relance FTL si (et seulement si) il change."""
+    body = "" if not macs else (
+        "# Géré par le CT Tor (tor-gw sur l'hôte) : ne pas modifier à la main.\n"
+        f"dhcp-option=tag:torct,option:router,{GW_TOR}\n"
+        f"dhcp-option=tag:torct,option:dns-server,{GW_TOR}\n" + "".join(f"dhcp-mac=set:torct,{m}\n" for m in sorted(macs)))
+    cur = subprocess.run(["pct", "exec", DHCP_CT, "--", "cat", DNSMASQ_FILE], capture_output=True, text=True).stdout
+    if cur == body:
+        return False
+    if dhcp("pihole-FTL", "--config", "misc.etc_dnsmasq_d").strip() != "true":
+        dhcp("pihole-FTL", "--config", "misc.etc_dnsmasq_d", "true")
+    if body:
+        # on garde l'ancien fichier, on teste le nouveau, et on revient en arrière s'il est refusé
+        dhcp("sh", "-c", f"[ -f {DNSMASQ_FILE} ] && cp {DNSMASQ_FILE} {DNSMASQ_FILE}.bak || rm -f {DNSMASQ_FILE}.bak")
+        dhcp("tee", DNSMASQ_FILE, data=body)
+        test = subprocess.run(["pct", "exec", DHCP_CT, "--", "pihole-FTL", "dnsmasq-test"], capture_output=True, text=True)
+        if test.returncode:
+            dhcp("sh", "-c", f"[ -f {DNSMASQ_FILE}.bak ] && mv {DNSMASQ_FILE}.bak {DNSMASQ_FILE} || rm -f {DNSMASQ_FILE}")
+            raise RuntimeError(f"config dnsmasq refusée : {(test.stdout + test.stderr).strip()[:200]}")
+        dhcp("rm", "-f", f"{DNSMASQ_FILE}.bak")
+    else:
+        dhcp("rm", "-f", DNSMASQ_FILE)
+    dhcp("systemctl", "restart", "pihole-FTL")
+    return True
+
+# ------------------------------------------------------------------ commandes
+
+
+def inventory():
+    st = load_state()
+    c = cts()
+    ci, vm_macs = vms()
+    devs = devices({x["mac"] for x in c}, vm_macs)
+    print(json.dumps({"cts": [{k: v for k, v in x.items() if k != "net0"} for x in c if str(x["id"]) != TOR_CT],
+                      "vms": [{k: v for k, v in x.items() if k != "ipconfig0"} for x in ci],
+                      "devices": devs, "dhcp": DHCP_CT.isdigit(), "failsafe": st.get("failsafe", False)}))
+
+
+def apply(st, ids, vm_ids, macs):
+    changed = []
+    for ct in cts():
+        if str(ct["id"]) not in LOCKED and ct_set(ct, ct["id"] in ids, st):
+            changed.append(f"CT {ct['id']}")
+    ci, vm_macs = vms()
+    for vm in ci:
+        if str(vm["id"]) not in LOCKED and vm_set(vm, vm["id"] in vm_ids, st):
+            changed.append(f"VM {vm['id']} (au prochain démarrage)")
+    if DHCP_CT.isdigit():
+        macs = {m for m in macs if m not in {x["mac"] for x in cts()}} - other_macs()
+        if write_dhcp(macs):
+            changed.append("DHCP Pi-hole")
+    return changed
+
+
+def main():
+    args = sys.argv[1:]
+    if args[:1] == ["ssh"]:
+        args = os.environ.get("SSH_ORIGINAL_COMMAND", "").split()
+    cmd = args[0] if args else ""
+    if cmd == "inventory":
+        inventory()
+    elif cmd == "apply":
+        d = json.loads(sys.stdin.read(65536))
+        if d.get("killswitch") not in ("between", "always"):
+            raise SystemExit("killswitch invalide")
+        ids, vm_ids = {int(x) for x in d.get("cts", [])}, {int(x) for x in d.get("vms", [])}
+        macs = {str(m).lower() for m in d.get("macs", [])}
+        if not all(MAC_RE.match(m) for m in macs):
+            raise SystemExit("liste invalide")
+        st = load_state()
+        st.update(cts=sorted(ids), vms=sorted(vm_ids), macs=sorted(macs), killswitch=d["killswitch"],
+                  failsafe=False, dead_since=None)
+        save_state(st)
+        print(json.dumps({"changed": apply(st, ids, vm_ids, macs)}))
+    elif cmd == "failsafe":
+        st = load_state()
+        if st["killswitch"] != "between" or st["failsafe"] or not (st["cts"] or st["vms"] or st["macs"]):
+            return
+        if subprocess.run(["ping", "-c2", "-W2", "-q", GW_TOR], capture_output=True).returncode == 0:
+            if st["dead_since"]:
+                st["dead_since"] = None
+                save_state(st)
+            return
+        st["dead_since"] = st["dead_since"] or time.time()
+        if time.time() - st["dead_since"] >= 180:
+            changed = apply(st, set(), set(), set())
+            if WG_CT.isdigit():           # le WireGuard passait peut-être aussi par Tor : retour par la box
+                subprocess.run(["pct", "exec", WG_CT, "--", "/usr/local/sbin/tor-route", "off"], capture_output=True)
+            st["failsafe"] = True
+            print(f"tor-gw : CT Tor muet depuis 3 min, tout repasse par la box ({', '.join(changed) or 'rien'})")
+        save_state(st)
+    else:
+        raise SystemExit("usage : tor-gw inventory|apply|failsafe")
+
+
+if __name__ == "__main__":
+    main()

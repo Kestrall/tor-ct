@@ -7,11 +7,12 @@ case "${1:-status}" in
 import json,sys; s=json.load(sys.stdin); i=s["info"]
 print(f"état : {s[\"state\"]} (amorçage {s[\"bootstrap\"]} %)")
 print(f"sortie : {i.get(\"ip\",\"?\")} {i.get(\"cc\",\"\")}  ·  pays voulu : {s[\"settings\"][\"country\"].upper() or \"hasard\"}")
+if s.get("smart", {}).get("why"): print("choix intelligent : " + s["smart"]["why"])
 print("circuit : " + " → ".join(f"{h[\"nick\"]} ({h[\"cc\"] or \"?\"})" for h in s["circuit"]))
 print(f"WireGuard par Tor : {s[\"route\"]}")' ;;
   new)     api newnym ;;
   on|off|restart) api "$1" ;;
-  country) c=${2:?code pays (fr, de…) ou any}; [ "$c" = any ] && c=""; api country "{\"cc\":\"$c\"}" ;;
+  country) c=${2:?code pays (fr, de…), smart ou any}; [ "$c" = any ] && c=""; api country "{\"cc\":\"$c\"}" ;;
   route)   api route "{\"v\":\"${2:?on ou off}\"}" ;;
-  *)       echo "usage : torctl status|new|on|off|restart|country <cc|any>|route on|off" >&2; exit 2 ;;
+  *)       echo "usage : torctl status|new|on|off|restart|country <cc|smart|any>|route on|off" >&2; exit 2 ;;
 esac

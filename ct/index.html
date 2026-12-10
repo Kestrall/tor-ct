@@ -184,6 +184,8 @@ td{padding:7px 8px;border-top:1px solid var(--line);font-variant-numeric:tabular
 
     <section class="card span6"><h2>Mémoire par pays de sortie</h2><div class="tbl"><table>
       <thead><tr><th>Pays</th><th>Sorties</th><th>Réussite</th><th>Réponse</th><th>Débit</th></tr></thead><tbody id="stRows"></tbody></table></div></section>
+    <section class="card span12"><h2>Meilleurs nœuds de sortie <span class="legend" id="ndHelp"></span></h2><div class="tbl"><table>
+      <thead><tr><th>#</th><th>Nœud</th><th>Note</th><th>Réussite</th><th>Réponse</th><th>Débit</th><th>Mesures</th><th>État</th></tr></thead><tbody id="ndRows"></tbody></table></div></section>
     <section class="card span6"><h2>Journal</h2><div class="log" id="log"></div>
       <h3 style="margin-top:14px">Sorties récentes</h3><div class="log" id="hist"></div></section>
   </div>
@@ -223,7 +225,8 @@ function renderCc(force){
   const key=JSON.stringify(S.exit_countries)+want+(S.info.cc||'')+q;if(!force&&key===lastCc)return;lastCc=key;
   const items=S.exit_countries.filter(([cc])=>!q||(cc+' '+cname(cc)).toLowerCase().includes(q));
   $('nCc').textContent=S.exit_countries.length?S.exit_countries.length+' pays':'liste en cours de chargement';
-  $('ccs').innerHTML=(q?'':`<div class="srv rand ${!want?'sel':''}" onclick="post('country',{cc:''})"><span class="f">🎲</span><div><b>Au hasard</b><small>Tor choisit la sortie (le plus anonyme)</small></div></div>`)+
+  $('ccs').innerHTML=(q?'':`<div class="srv rand ${!want?'sel':''}" onclick="post('country',{cc:''})"><span class="f">🎲</span><div><b>Au hasard</b><small>Tor choisit la sortie (le plus anonyme)</small></div></div>
+    <div class="srv rand ${want==='smart'?'sel':''}" onclick="post('country',{cc:'smart'})"><span class="f">🧠</span><div><b>Intelligent</b><small>les meilleurs nœuds appris (fiabilité, temps de réponse, débit), avec un peu de découverte</small></div></div>`)+
     items.map(([cc,n])=>`<div class="srv ${want===cc.toLowerCase()?'sel':''} ${S.info.cc===cc?'cur':''}" onclick="post('country',{cc:'${cc.toLowerCase()}'})">
       <span class="f">${flag(cc)}</span><div>${esc(cname(cc))}<small>${n} relais de sortie</small></div></div>`).join('');
 }
@@ -236,7 +239,8 @@ function render(){
   $('where').textContent=st==='connected'?'IP de sortie '+i.ip:'';
   $('bPower').textContent=st==='off'?'Allumer Tor':'Couper Tor';
   const up=S.since?Math.floor(Date.now()/1000-S.since):0;
-  $('chips').innerHTML=[['Pays voulu',s.country?flag(s.country)+' '+cname(s.country):'🎲 hasard'],['Depuis',S.since?dur(up):''],
+  $('chips').innerHTML=[['Pays voulu',s.country==='smart'?'🧠 intelligent':s.country?flag(s.country)+' '+cname(s.country):'🎲 hasard'],
+    ['Choix',s.country==='smart'&&S.smart.why],['Nœud de sortie',S.exit.nick],['Depuis',S.since?dur(up):''],
     ['Prochaine identité',S.next_rotate?dur(Math.max(0,S.next_rotate-Math.floor(Date.now()/1000))):''],['Tor',S.version]]
     .filter(c=>c[1]).map(c=>`<span class="chip">${c[0]} <b>${esc(c[1])}</b></span>`).join('');
   const role=['Garde','Relais','Sortie'];
@@ -266,7 +270,16 @@ function renderStats(){
   $('stRows').innerHTML=ST.map(r=>`<tr><td>${flag(r.cc)} ${esc(cname(r.cc))}</td><td>${r.exits}</td><td>${r.reliability==null?'—':r.reliability+' %'}</td>
     <td>${r.latency==null?'—':fmt(r.latency/1000)+' s'}</td><td>${r.mbps==null?'—':fmt(r.mbps)+' Mbit/s'}</td></tr>`).join('')||'<tr><td colspan="5" class="empty">Aucune mesure pour l’instant.</td></tr>';
 }
-async function refreshStats(){try{ST=await (await fetch('/api/stats')).json();renderStats()}catch(e){}}
+function renderNodes(N){
+  const c=v=>v>=70?'var(--ok)':v>=45?'var(--warn)':'var(--ko)';
+  $('ndHelp').textContent='note = fiabilité × (60 % débit + 40 % réponse), récent plus lourd';
+  $('ndRows').innerHTML=N.map((n,k)=>`<tr><td>${k+1}</td><td>${flag(n.cc)} <b>${esc(n.nick)}</b> <small style="color:var(--mut)">${esc(n.fp.slice(0,8))}</small></td>
+    <td><span class="note"><i><b style="width:${n.score}%;background:${c(n.score)}"></b></i>${n.score.toFixed(0)}</span></td>
+    <td>${n.reliability} %</td><td>${n.latency==null?'—':fmt(n.latency/1000)+' s'}</td><td>${n.mbps==null?'—':fmt(n.mbps)+' Mbit/s'}</td>
+    <td>${n.probes} req · ${n.tests} tests</td><td>${n.chosen?'🧠 choisi':n.bad?'🟠 écarté 30 min':n.online?'en ligne':'absent du consensus'}</td></tr>`).join('')
+    ||'<tr><td colspan="8" class="empty">Aucune mesure pour l’instant : les nœuds se notent au fil des requêtes.</td></tr>';
+}
+async function refreshStats(){try{ST=await (await fetch('/api/stats')).json();renderStats();renderNodes(await (await fetch('/api/nodes')).json())}catch(e){}}
 async function refresh(){if(busy)return;busy=true;try{S=await (await fetch('/api/status')).json();render()}catch(e){$('state').textContent='Interface injoignable'}busy=false}
 refresh();setInterval(refresh,1000);refreshStats();setInterval(refreshStats,30000);
 </script>

@@ -26,6 +26,7 @@ Un proxy SOCKS pour le réseau local, et un interrupteur pour faire sortir **tou
 | | |
 |---|---|
 | 🌍 **Pays de sortie** | 🎲 au hasard (Tor choisit : le plus anonyme) ou un pays précis. La liste vient du consensus Tor : seulement les pays qui ont des relais de sortie **en ce moment**, avec leur nombre. |
+| 🧠 **Mode intelligent** | Note /100 par relais de sortie = fiabilité × (60 % débit + 40 % temps de réponse), mesures récentes plus lourdes (demi-vie 14 j). À chaque nouvelle identité : 3 sorties tirées parmi les 8 meilleures, ou 20 % du temps découverte (Tor libre). Sortie fautive écartée 30 min. Tableau « Meilleurs nœuds » sur la page, `GET /api/nodes`. Réduit l'anonymat comme un pays forcé. |
 | 🧅 **Nouvelle identité** | Un bouton, ou une rotation toutes les *N* minutes. Les nouvelles connexions partent sur un nouveau circuit. |
 | 🔗 **Circuit en direct** | Garde → relais → sortie, avec pseudo, pays et IP de chaque relais. C'est le circuit **réellement** emprunté (suivi par les événements `STREAM` de Tor, Conflux compris). |
 | ⏱️ **Mesures** | Une vraie requête par Tor toutes les 15 s (temps de réponse + IP de sortie), débit de Tor en direct, test de vitesse toutes les 30 min. |
@@ -88,6 +89,7 @@ curl --socks5-hostname 192.168.1.236:9050 https://check.torproject.org/api/ip
 torctl status                 # état, sortie, circuit
 torctl new                    # nouvelle identité
 torctl country de             # sortir en Allemagne (torctl country any = au hasard)
+torctl country smart          # 🧠 meilleurs nœuds appris
 torctl route on               # WireGuard par Tor
 torctl on | off | restart
 ```
